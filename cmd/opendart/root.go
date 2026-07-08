@@ -1,13 +1,18 @@
 package opendart
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
+
+	"github.com/PARKPARKWOO/dart-cli/core/transport"
+	"github.com/PARKPARKWOO/dart-cli/domains"
 )
 
 func newRoot(version string) *cobra.Command {
+	domains.RegisterAll()
 	root := &cobra.Command{
 		Use:           "opendart",
 		Short:         "DART(전자공시) OpenAPI CLI + MCP server",
@@ -23,6 +28,7 @@ func newRoot(version string) *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "opendart %s\n", version)
 		},
 	})
+	root.AddCommand(newOpsCmd(), newCallCmd(), newAuthCmd(), newMCPCmd())
 	return root
 }
 
@@ -36,4 +42,16 @@ func Execute(version string) int {
 	return 0
 }
 
-func exitCode(err error) int { return 1 } // Task 9에서 분기
+func exitCode(err error) int {
+	var ue *usageError
+	if errors.As(err, &ue) {
+		return 3
+	}
+	if transport.IsQuota(err) {
+		return 4
+	}
+	if transport.IsKeyError(err) {
+		return 2
+	}
+	return 1
+}
