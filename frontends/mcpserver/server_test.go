@@ -54,3 +54,27 @@ func TestToolCatalog(t *testing.T) {
 		t.Fatalf("want exactly 7 tools, got %d", len(names))
 	}
 }
+
+func TestOwnershipInvalidKindErrors(t *testing.T) {
+	t.Cleanup(registry.Reset)
+	domains.RegisterAll()
+	var spec toolSpec
+	for _, s := range specs {
+		if s.name == "get_ownership" {
+			spec = s
+			break
+		}
+	}
+	if spec.name != "get_ownership" {
+		t.Fatalf("get_ownership spec not found")
+	}
+	in := map[string]any{"corpCode": "00126380", "kind": "banana"}
+	spec.transform(in)
+	opName, _ := in["__op"].(string)
+	if opName == "" || opName == "holder.major" {
+		t.Fatalf("invalid kind must not fall back to holder.major: %q", opName)
+	}
+	if _, err := RunOp(context.Background(), registry.Env{}, opName, in); err == nil {
+		t.Fatal("want unknown-operation error")
+	}
+}

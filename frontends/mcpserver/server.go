@@ -81,6 +81,8 @@ var specs = []toolSpec{
 				delete(in, "kind")
 				if op, ok := ownershipKind[k]; ok {
 					in["__op"] = op
+				} else {
+					in["__op"] = "invalid ownership kind " + k
 				}
 			}
 		}},
