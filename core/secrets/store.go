@@ -18,7 +18,7 @@ type Store interface {
 
 type Options struct {
 	Dir        string // plain/encfile 저장 디렉토리
-	Passphrase string // encfile 전용 (env NW_SECRETS_PASSPHRASE에서 옴)
+	Passphrase string // encfile 전용 (env OPENDART_SECRETS_PASSPHRASE에서 옴)
 	AllowPlain bool   // plain은 명시적 opt-in
 }
 
@@ -28,7 +28,7 @@ func Open(kind string, o Options) (Store, error) {
 		return keychainStore{}, nil
 	case "encfile":
 		if o.Passphrase == "" {
-			return nil, errors.New("encfile store requires NW_SECRETS_PASSPHRASE")
+			return nil, errors.New("encfile store requires OPENDART_SECRETS_PASSPHRASE")
 		}
 		return newEncFile(o.Dir, o.Passphrase)
 	case "plain":
