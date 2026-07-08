@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,7 @@ type Record struct {
 	ModifyDate  string `json:"modify_date,omitempty"`
 }
 
+// Cache is NOT safe for concurrent use: callers must not run Refresh concurrently with Find/ByCode.
 type Cache struct {
 	dir       string
 	fetchedAt time.Time
@@ -62,7 +64,7 @@ type stored struct {
 
 func (c *Cache) Load() error {
 	b, err := os.ReadFile(c.path())
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return ErrEmpty
 	}
 	if err != nil {

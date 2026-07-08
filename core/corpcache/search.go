@@ -9,6 +9,11 @@ import (
 // 법인 형태 접미사·접두사 — 유사도 비교 전 제거
 var corpSuffix = regexp.MustCompile(`(주식회사|유한회사|유한책임회사|합자회사|합명회사|\(주\)|㈜)`)
 
+var (
+	stockCodeRe = regexp.MustCompile(`^\d{6}$`)
+	corpCodeRe  = regexp.MustCompile(`^\d{8}$`)
+)
+
 // Find runs the 5-stage cascade:
 // stock exact → corp_code exact → name exact → substring → fuzzy (Dice ≥ 0.3).
 // Never prompts; ambiguity is returned as multiple candidates.
@@ -21,13 +26,13 @@ func (c *Cache) Find(query string, limit int, listedFirst bool) []Record {
 		limit = 10
 	}
 	// 1) 종목코드 정확 (6자리 숫자)
-	if regexp.MustCompile(`^\d{6}$`).MatchString(q) {
+	if stockCodeRe.MatchString(q) {
 		if i, ok := c.byStock[q]; ok {
 			return []Record{c.records[i]}
 		}
 	}
 	// 2) corp_code 정확 (8자리 숫자)
-	if regexp.MustCompile(`^\d{8}$`).MatchString(q) {
+	if corpCodeRe.MatchString(q) {
 		if i, ok := c.byCode[q]; ok {
 			return []Record{c.records[i]}
 		}
