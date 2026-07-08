@@ -6,7 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/PARKPARKWOO/dart-cli/core/corpcache"
@@ -94,5 +94,15 @@ func TestCacheRefreshViaClient(t *testing.T) {
 	if out.(map[string]any)["records"] != 1 {
 		t.Fatalf("out %+v", out)
 	}
-	_ = url.Values{} // keep import
+}
+
+func TestCorpFindEmptyCacheReturnsRefreshHint(t *testing.T) {
+	t.Cleanup(registry.Reset)
+	Register()
+	op, _ := registry.Get("corp.find")
+	e := registry.Env{Cache: corpcache.Open(t.TempDir())} // 비어있는 캐시 디렉토리
+	_, err := op.Invoke(context.Background(), e, map[string]any{"query": "쿠팡"})
+	if err == nil || !strings.Contains(err.Error(), "cache.refresh") {
+		t.Fatalf("want ErrEmpty with refresh hint, got %v", err)
+	}
 }
