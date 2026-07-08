@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/PARKPARKWOO/dart-cli/core/redact"
 	"github.com/PARKPARKWOO/dart-cli/core/transport"
 	"github.com/PARKPARKWOO/dart-cli/domains"
 )
@@ -36,7 +37,7 @@ func newRoot(version string) *cobra.Command {
 func Execute(version string) int {
 	root := newRoot(version)
 	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "error:", redact.Apply(err.Error())) // 최종 싱크 방어선 — 모든 경로 마스킹(§5)
 		return exitCode(err)
 	}
 	return 0
