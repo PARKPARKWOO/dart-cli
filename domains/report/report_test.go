@@ -21,8 +21,8 @@ func TestPeriodicTableRegistersAll(t *testing.T) {
 			t.Errorf("missing op %s", name)
 		}
 	}
-	if len(registry.All()) < 12 {
-		t.Fatalf("want >=12 report ops, got %d", len(registry.All()))
+	if len(registry.All()) != 12 {
+		t.Fatalf("want exactly 12 report ops, got %d", len(registry.All()))
 	}
 }
 

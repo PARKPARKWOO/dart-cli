@@ -5,11 +5,14 @@ package report
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 
 	"github.com/PARKPARKWOO/dart-cli/core/registry"
 	"github.com/PARKPARKWOO/dart-cli/core/transport"
 )
+
+var validReprt = map[string]bool{"11011": true, "11012": true, "11013": true, "11014": true}
 
 // Periodic builds the standard DS002 op: corp_code + bsns_year + reprt_code
 // → {list, count}. Exported so domains/holder reuses it for hyslr*.
@@ -25,6 +28,9 @@ func Periodic(name, summary, path string) registry.Operation {
 			reprt := registry.Str(in, "reprtCode")
 			if reprt == "" {
 				reprt = "11011"
+			}
+			if !validReprt[reprt] {
+				return nil, fmt.Errorf("invalid reprtCode %q (11011|11012|11013|11014)", reprt)
 			}
 			var resp struct {
 				List []map[string]any `json:"list"`

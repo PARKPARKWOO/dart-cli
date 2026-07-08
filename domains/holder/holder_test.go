@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/PARKPARKWOO/dart-cli/core/registry"
@@ -39,18 +40,7 @@ func TestHolderExecOmitsYearParams(t *testing.T) {
 	if gotPath != "/elestock.json" {
 		t.Fatalf("path %s", gotPath)
 	}
-	if q := gotQuery; contains(q, "bsns_year") || contains(q, "reprt_code") {
+	if q := gotQuery; strings.Contains(q, "bsns_year") || strings.Contains(q, "reprt_code") {
 		t.Fatalf("year params must be absent: %s", q)
 	}
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && func() bool {
-		for i := 0; i+len(sub) <= len(s); i++ {
-			if s[i:i+len(sub)] == sub {
-				return true
-			}
-		}
-		return false
-	}()
 }
