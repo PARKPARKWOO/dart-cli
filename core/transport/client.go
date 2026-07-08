@@ -41,19 +41,18 @@ func hasStatus(err error, s string) bool {
 	return errors.As(err, &ae) && ae.Status == s
 }
 
-var sem = make(chan struct{}, 5)
-
 type Client struct {
 	base string
 	key  func() (string, error)
 	hc   *http.Client
+	sem  chan struct{}
 }
 
 func New(base string, key func() (string, error)) *Client {
 	if base == "" {
 		base = DefaultBase
 	}
-	return &Client{base: base, key: key, hc: &http.Client{Timeout: 60 * time.Second}}
+	return &Client{base: base, key: key, hc: &http.Client{Timeout: 60 * time.Second}, sem: make(chan struct{}, 5)}
 }
 
 // envelope is the common DART response header embedded in every JSON body.
@@ -63,8 +62,8 @@ type envelope struct {
 }
 
 func (c *Client) fetch(ctx context.Context, path string, params url.Values) (*http.Response, error) {
-	sem <- struct{}{}
-	defer func() { <-sem }()
+	c.sem <- struct{}{}
+	defer func() { <-c.sem }()
 
 	k, err := c.key()
 	if err != nil {
@@ -77,22 +76,19 @@ func (c *Client) fetch(ctx context.Context, path string, params url.Values) (*ht
 	}
 	q.Set("crtfc_key", k)
 
-	var resp *http.Response
-	for attempt := 0; attempt < 2; attempt++ { // 800(점검) 1회 재시도
-		req, err := http.NewRequestWithContext(ctx, "GET", c.base+path+"?"+q.Encode(), nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err = c.hc.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("http: %s", redact.Apply(err.Error()))
-		}
-		if resp.StatusCode >= 400 {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-			resp.Body.Close()
-			return nil, &APIError{Status: fmt.Sprintf("http_%d", resp.StatusCode), Message: redact.Apply(string(raw))}
-		}
-		return resp, nil
+	// 800 (maintenance) is returned immediately — DART maintenance windows outlast any sane in-process retry.
+	req, err := http.NewRequestWithContext(ctx, "GET", c.base+path+"?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("http: %s", redact.Apply(err.Error()))
+	}
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		resp.Body.Close()
+		return nil, &APIError{Status: fmt.Sprintf("http_%d", resp.StatusCode), Message: redact.Apply(string(raw))}
 	}
 	return resp, nil
 }
@@ -118,9 +114,9 @@ func (c *Client) Get(ctx context.Context, path string, params url.Values, out an
 	case "013":
 		return ErrNoData
 	case "800":
-		return &APIError{Status: "800", Message: "DART 시스템 점검 중: " + env.Message}
+		return &APIError{Status: "800", Message: "DART 시스템 점검 중: " + redact.Apply(env.Message)}
 	default:
-		return &APIError{Status: env.Status, Message: env.Message}
+		return &APIError{Status: env.Status, Message: redact.Apply(env.Message)}
 	}
 	if out == nil {
 		return nil
@@ -146,7 +142,10 @@ func (c *Client) GetRaw(ctx context.Context, path string, params url.Values) ([]
 			if env.Status == "013" {
 				return nil, ErrNoData
 			}
-			return nil, &APIError{Status: env.Status, Message: env.Message}
+			if env.Status == "800" {
+				return nil, &APIError{Status: "800", Message: "DART 시스템 점검 중: " + redact.Apply(env.Message)}
+			}
+			return nil, &APIError{Status: env.Status, Message: redact.Apply(env.Message)}
 		}
 	}
 	return raw, nil
