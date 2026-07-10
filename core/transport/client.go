@@ -6,6 +6,7 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,7 +53,29 @@ func New(base string, key func() (string, error)) *Client {
 	if base == "" {
 		base = DefaultBase
 	}
-	return &Client{base: base, key: key, hc: &http.Client{Timeout: 60 * time.Second}, sem: make(chan struct{}, 5)}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{CipherSuites: cipherSuites()}
+	hc := &http.Client{Timeout: 60 * time.Second, Transport: tr}
+	return &Client{base: base, key: key, hc: hc, sem: make(chan struct{}, 5)}
+}
+
+// cipherSuites is the stdlib secure list plus the static-RSA GCM
+// suites: opendart.fss.or.kr speaks only TLS 1.2 with RSA key
+// exchange, which Go ≥1.22 excludes from its defaults.
+func cipherSuites() []uint16 {
+	rsaKex := map[uint16]bool{
+		tls.TLS_RSA_WITH_AES_128_GCM_SHA256: true,
+		tls.TLS_RSA_WITH_AES_256_GCM_SHA384: true,
+	}
+	var ids []uint16
+	for _, s := range tls.CipherSuites() {
+		ids = append(ids, s.ID)
+		delete(rsaKex, s.ID)
+	}
+	for id := range rsaKex {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // envelope is the common DART response header embedded in every JSON body.
