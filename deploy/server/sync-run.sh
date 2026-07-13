@@ -5,8 +5,11 @@ BIN="${OPENDART_BIN:-$HOME/bin/opendart}"
 KEY_FILE="${OPENDART_KEY_FILE:-$HOME/.opendart_key}"
 export OPENDART_CACHE_DIR="${OPENDART_CACHE_DIR:-$HOME/opendart-cache}"
 LOG="${OPENDART_SYNC_LOG:-$HOME/opendart-sync.log}"
+RC=0
 {
   echo "=== $(date '+%F %T') sync run start ==="
   OPENDART_API_KEY="$(cat "$KEY_FILE")" "$BIN" sync run
-  echo "=== $(date '+%F %T') exit=$? ==="
+  RC=$?
+  echo "=== $(date '+%F %T') exit=$RC ==="
 } >>"$LOG" 2>&1
+exit "$RC"

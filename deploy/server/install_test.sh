@@ -22,4 +22,23 @@ OPENDART_BIN="$TMP/fake-opendart" OPENDART_KEY_FILE="$TMP/key" \
   bash sync-run.sh
 grep -q "fake sync ok: sync run" "$TMP/sync.log"
 grep -q "exit=0" "$TMP/sync.log"
+
+cat > "$TMP/fake-opendart-fail" <<'EOF'
+#!/usr/bin/env bash
+[ -n "$OPENDART_API_KEY" ] || { echo "no key env"; exit 1; }
+[ -n "$OPENDART_CACHE_DIR" ] || { echo "no cache env"; exit 1; }
+echo "boom"
+exit 7
+EOF
+chmod +x "$TMP/fake-opendart-fail"
+
+set +e
+OPENDART_BIN="$TMP/fake-opendart-fail" OPENDART_KEY_FILE="$TMP/key" \
+  OPENDART_CACHE_DIR="$TMP/cache" OPENDART_SYNC_LOG="$TMP/sync-fail.log" \
+  bash sync-run.sh
+FAIL_RC=$?
+set -e
+[ "$FAIL_RC" -eq 7 ] || { echo "expected sync-run.sh to exit 7, got $FAIL_RC"; exit 1; }
+grep -q "exit=7" "$TMP/sync-fail.log"
+
 echo "PASS"
