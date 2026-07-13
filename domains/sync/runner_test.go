@@ -542,4 +542,75 @@ func TestRunnerBackfillsAfterUnparseableAnnualTitleFailsIncremental(t *testing.T
 	}
 }
 
+// TestRunnerJoinsIncrementalAndBackfillNonStopFailures covers the case where
+// both halves of the run fail non-stop: an unparseable A001 title fails
+// incremental, and the very first backfill target then fails with a
+// non-retryable, non-stop error of its own. Neither failure may be dropped —
+// the returned error must surface both so an operator sees the full picture.
+func TestRunnerJoinsIncrementalAndBackfillNonStopFailures(t *testing.T) {
+	now := testNow()
+	store := newTestStore(t)
+	env := runnerEnv(t, now)
+	fake := &fakeOperationCaller{onRaw: func(op string, in map[string]any) (transport.JSONResult, error) {
+		if op == "filing.list" {
+			if in["pblntfDetailTy"] == "A001" {
+				return filingPage(t, 1, map[string]any{
+					"corp_code": "00126380", "report_nm": "사업보고서", // missing "(YYYY.MM)": unparseable
+					"rcept_no": "bad001", "rcept_dt": "20260709",
+				}), nil
+			}
+			return noFilings(), nil
+		}
+		if op == "corp.profile" {
+			return transport.JSONResult{}, &transport.APIError{Status: "999", Message: "backfill boom"}
+		}
+		return transport.JSONResult{Raw: []byte(`{"status":"000"}`), Status: "000"}, nil
+	}}
+	runner := runnerWithFake(t, store, env, now, RunnerOptions{Budget: 20_000}, fake)
+	summary, err := runner.Run(context.Background())
+	if err == nil {
+		t.Fatalf("expected a joined error, got summary=%+v", summary)
+	}
+	if !stringsContains(err.Error(), "invalid A001 report name") {
+		t.Fatalf("joined error missing incremental failure: %v", err)
+	}
+	if !stringsContains(err.Error(), "backfill boom") {
+		t.Fatalf("joined error missing backfill failure: %v", err)
+	}
+}
+
+// TestRunnerBackfillStopDoesNotSwallowIncrementalFailure covers the case
+// where incremental already failed non-stop (unparseable A001 title) and
+// backfill then hits a graceful StopError (e.g. quota exhausted mid-backfill).
+// The graceful stop must not erase the earlier loud failure: Run has to keep
+// returning the incremental error, with the summary still reflecting the stop.
+func TestRunnerBackfillStopDoesNotSwallowIncrementalFailure(t *testing.T) {
+	now := testNow()
+	store := newTestStore(t)
+	env := runnerEnv(t, now)
+	fake := &fakeOperationCaller{onRaw: func(op string, in map[string]any) (transport.JSONResult, error) {
+		if op == "filing.list" {
+			if in["pblntfDetailTy"] == "A001" {
+				return filingPage(t, 1, map[string]any{
+					"corp_code": "00126380", "report_nm": "사업보고서", // missing "(YYYY.MM)": unparseable
+					"rcept_no": "bad001", "rcept_dt": "20260709",
+				}), nil
+			}
+			return noFilings(), nil
+		}
+		return transport.JSONResult{}, &StopError{Reason: StopQuota, Err: &transport.APIError{Status: "020", Message: "quota"}}
+	}}
+	runner := runnerWithFake(t, store, env, now, RunnerOptions{Budget: 20_000}, fake)
+	summary, err := runner.Run(context.Background())
+	if err == nil {
+		t.Fatalf("incremental failure must survive a graceful backfill stop, got summary=%+v", summary)
+	}
+	if !stringsContains(err.Error(), "invalid A001 report name") {
+		t.Fatalf("error lost the incremental failure: %v", err)
+	}
+	if summary.StopReason != string(StopQuota) {
+		t.Fatalf("summary must still reflect the backfill stop: %+v", summary)
+	}
+}
+
 func stringsContains(s, sub string) bool { return len(sub) == 0 || strings.Index(s, sub) >= 0 }
