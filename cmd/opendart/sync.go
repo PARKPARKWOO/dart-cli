@@ -77,6 +77,16 @@ func newSyncRunCmd(deps syncCommandDeps, cacheDir *string) *cobra.Command {
 			}
 			summary, err := runner.Run(cmd.Context())
 			if err != nil {
+				// A non-stop failure (e.g. incremental failed but backfill
+				// still spent budget) leaves a populated, useful summary
+				// alongside the error. Print it to stderr so a cron operator
+				// keeps visibility into what actually happened; stdout stays
+				// reserved for success output. summary.StartedAt is unset
+				// only on the guard-clause paths that returned before any
+				// work began, so it doubles as the "meaningful" sentinel.
+				if summary.StartedAt != "" {
+					_ = emitTo(cmd.ErrOrStderr(), cmd, summary)
+				}
 				return err
 			}
 			return emit(cmd, summary)

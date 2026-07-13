@@ -3,6 +3,7 @@ package opendart
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -32,8 +33,15 @@ func parseParams(pairs []string, dataJSON string) (map[string]any, error) {
 }
 
 func emit(cmd *cobra.Command, v any) error {
+	return emitTo(cmd.OutOrStdout(), cmd, v)
+}
+
+// emitTo renders v as JSON to an explicit writer, honoring the same --pretty
+// convention as emit. Used to put output on stderr (e.g. an error-path
+// summary) without disturbing the stdout success-output contract.
+func emitTo(w io.Writer, cmd *cobra.Command, v any) error {
 	pretty, _ := cmd.Flags().GetBool("pretty")
-	enc := json.NewEncoder(cmd.OutOrStdout())
+	enc := json.NewEncoder(w)
 	if pretty {
 		enc.SetIndent("", "  ")
 	}

@@ -119,6 +119,75 @@ func TestSyncRunDefaultsAndValidatesBudgetBeforeDependencies(t *testing.T) {
 	}
 }
 
+// TestSyncRunEmitsSummaryToStderrWhenRunErrors guards cron visibility: when
+// Run fails after making real progress (e.g. incremental failed but backfill
+// still spent budget), the operator must not lose the summary — it belongs
+// on stderr since stdout stays reserved for success output.
+func TestSyncRunEmitsSummaryToStderrWhenRunErrors(t *testing.T) {
+	runErr := errors.New("incremental sync: boom")
+	deps := syncCommandDeps{
+		buildEnv:     func(string) (registry.Env, error) { return registry.Env{}, nil },
+		newFileStore: dartsync.NewFileStore,
+		newRunner: func(*dartsync.FileStore, registry.Env, dartsync.RunnerOptions, dartsync.Clock) (syncRunner, error) {
+			return stubSyncRunner{
+				summary: dartsync.RunSummary{
+					StartedAt:   "2026-07-10T08:00:00+09:00",
+					CursorAfter: "20260709",
+					Backfill:    dartsync.WorkCounts{Attempted: 3, Written: 3},
+				},
+				err: runErr,
+			}, nil
+		},
+		computeStatus: dartsync.ComputeStatus,
+		clock:         syncCommandClock{now: time.Now()},
+	}
+	root := newRootWithSyncDeps("test", deps)
+	stdout := &bytes.Buffer{}
+	stderr := &bytes.Buffer{}
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	root.SetArgs([]string{"sync", "run", "--cache-dir", t.TempDir()})
+	err := root.Execute()
+	if err == nil || err.Error() != runErr.Error() {
+		t.Fatalf("expected Run's error to propagate unchanged, got %v", err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout must stay reserved for success output, got %q", stdout.String())
+	}
+	var summary dartsync.RunSummary
+	if decodeErr := json.Unmarshal(stderr.Bytes(), &summary); decodeErr != nil {
+		t.Fatalf("stderr did not contain the summary JSON: %v\nstderr=%s", decodeErr, stderr.String())
+	}
+	if summary.CursorAfter != "20260709" || summary.Backfill.Attempted != 3 || summary.Backfill.Written != 3 {
+		t.Fatalf("stderr summary=%+v", summary)
+	}
+}
+
+// TestSyncRunSkipsStderrSummaryWhenRunNeverStarted guards against printing a
+// meaningless zero-value summary (e.g. the "uninitialized sync runner" guard
+// clause returns before StartedAt is ever set).
+func TestSyncRunSkipsStderrSummaryWhenRunNeverStarted(t *testing.T) {
+	deps := syncCommandDeps{
+		buildEnv:     func(string) (registry.Env, error) { return registry.Env{}, nil },
+		newFileStore: dartsync.NewFileStore,
+		newRunner: func(*dartsync.FileStore, registry.Env, dartsync.RunnerOptions, dartsync.Clock) (syncRunner, error) {
+			return stubSyncRunner{err: errors.New("uninitialized sync runner")}, nil
+		},
+		computeStatus: dartsync.ComputeStatus,
+		clock:         syncCommandClock{now: time.Now()},
+	}
+	root := newRootWithSyncDeps("test", deps)
+	stderr := &bytes.Buffer{}
+	root.SetErr(stderr)
+	root.SetArgs([]string{"sync", "run", "--cache-dir", t.TempDir()})
+	if err := root.Execute(); err == nil {
+		t.Fatal("expected error")
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected no summary printed for a run that never started, got %q", stderr.String())
+	}
+}
+
 func TestSyncStatusUsesReadOnlyComputePathWithoutRunnerOrKey(t *testing.T) {
 	cacheRoot := t.TempDir()
 	corpState := t.TempDir()
