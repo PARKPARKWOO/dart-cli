@@ -188,13 +188,20 @@ func (i *Incremental) processDate(ctx context.Context, state *State, date time.T
 	return nil
 }
 
+// filingListPageSize is the page size the incremental sync requests from
+// filing.list. It doubles as the "was this a full page?" threshold: DART
+// omitting total_page on a page this full cannot be safely assumed to be the
+// last page, so decodeFilingPage refuses to guess and fails loud instead of
+// silently truncating the day's filings.
+const filingListPageSize = 100
+
 func (i *Incremental) fetchFilingStream(ctx context.Context, date string, filters map[string]any) ([]map[string]any, error) {
 	var rows []map[string]any
 	totalPages := 1
 	for page := 1; page <= totalPages; page++ {
 		in := map[string]any{
 			"bgnDe": date, "endDe": date,
-			"pageNo": page, "pageCount": 100,
+			"pageNo": page, "pageCount": filingListPageSize,
 		}
 		for key, value := range filters {
 			in[key] = value
@@ -213,7 +220,7 @@ func (i *Incremental) fetchFilingStream(ctx context.Context, date string, filter
 		default:
 			return nil, fmt.Errorf("filing.list returned unexpected status %q", result.Status)
 		}
-		parsed, pages, err := decodeFilingPage(result.Raw)
+		parsed, pages, err := decodeFilingPage(result.Raw, filingListPageSize)
 		if err != nil {
 			return nil, fmt.Errorf("decode page %d: %w", page, err)
 		}
@@ -225,7 +232,7 @@ func (i *Incremental) fetchFilingStream(ctx context.Context, date string, filter
 	return rows, nil
 }
 
-func decodeFilingPage(raw json.RawMessage) ([]map[string]any, int, error) {
+func decodeFilingPage(raw json.RawMessage, pageSize int) ([]map[string]any, int, error) {
 	if len(raw) == 0 {
 		return nil, 0, errors.New("empty filing response")
 	}
@@ -238,15 +245,18 @@ func decodeFilingPage(raw json.RawMessage) ([]map[string]any, int, error) {
 	if err := decoder.Decode(&payload); err != nil {
 		return nil, 0, err
 	}
-	totalPages, err := filingPageCount(payload.TotalPage)
+	totalPages, err := filingPageCount(payload.TotalPage, len(payload.List), pageSize)
 	if err != nil {
 		return nil, 0, err
 	}
 	return payload.List, totalPages, nil
 }
 
-func filingPageCount(value any) (int, error) {
+func filingPageCount(value any, rowCount, pageSize int) (int, error) {
 	if value == nil {
+		if pageSize > 0 && rowCount >= pageSize {
+			return 0, fmt.Errorf("total_page missing on a full page (%d rows, page size %d); refusing to assume 1 page and drop the rest", rowCount, pageSize)
+		}
 		return 1, nil
 	}
 	var text string

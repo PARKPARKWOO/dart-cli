@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -490,6 +491,9 @@ func (s *FileStore) CleanupPendingTemps() error {
 		if err := syncParent(dir); err != nil {
 			return err
 		}
+		if err := prunePendingDirs(dir); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -505,7 +509,36 @@ func (s *FileStore) DeletePending(p Pending) error {
 		}
 		return err
 	}
-	return syncParent(filepath.Dir(path))
+	opDir := filepath.Dir(path)
+	if err := syncParent(opDir); err != nil {
+		return err
+	}
+	return prunePendingDirs(opDir)
+}
+
+// prunePendingDirs removes the now-possibly-empty pending/<corp>/<op> dir and,
+// if that empties pending/<corp> too, that dir as well. The deployed HTTP
+// stale-check treats any existing pending/<corp>/<op> dir - even an empty one
+// left behind by the last marker's removal - as "stale", so a directory that
+// outlives its last file permanently poisons the cache-first adapter for that
+// company. os.Remove on a non-empty directory is expected whenever a sibling
+// marker or temp file remains, so ENOTEMPTY (and a dir that's already gone)
+// are not errors; anything else propagates.
+func prunePendingDirs(opDir string) error {
+	if err := os.Remove(opDir); err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) {
+			return nil
+		}
+		return err
+	}
+	corpDir := filepath.Dir(opDir)
+	if err := os.Remove(corpDir); err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *FileStore) filingsPath(corpCode string) (string, error) {

@@ -309,6 +309,94 @@ func TestIncrementalRejects013AfterFirstPage(t *testing.T) {
 	}
 }
 
+// TestFilingPageCountMissingTotalPage covers filingPageCount directly: a
+// full page with no total_page must be refused rather than silently treated
+// as the last page, while a partial page with no total_page is legitimately
+// the last (and only) page.
+func TestFilingPageCountMissingTotalPage(t *testing.T) {
+	if _, err := filingPageCount(nil, filingListPageSize, filingListPageSize); err == nil {
+		t.Fatal("want error when total_page is missing on a full page")
+	}
+	pages, err := filingPageCount(nil, filingListPageSize-1, filingListPageSize)
+	if err != nil || pages != 1 {
+		t.Fatalf("partial page without total_page should default to 1 page: pages=%d err=%v", pages, err)
+	}
+}
+
+// TestIncrementalMissingTotalPageOnFullPageFailsLoudAndDoesNotAdvanceCursor
+// guards against silent truncation: DART returning a full page of results
+// with total_page absent could mean more pages exist. Defaulting to "1 page"
+// would commit the day and advance the cursor past dropped filings with no
+// way to notice or recover. The day must fail instead.
+func TestIncrementalMissingTotalPageOnFullPageFailsLoudAndDoesNotAdvanceCursor(t *testing.T) {
+	store, _ := NewFileStore(t.TempDir())
+	state := testState("20260708")
+	if err := store.SaveState(state, testNow()); err != nil {
+		t.Fatal(err)
+	}
+	fullPage := make([]map[string]any, filingListPageSize)
+	for i := range fullPage {
+		fullPage[i] = map[string]any{
+			"corp_code": "00126380", "report_nm": fmt.Sprintf("공시%d", i),
+			"rcept_no": fmt.Sprintf("full-%03d", i), "rcept_dt": "20260709",
+		}
+	}
+	caller := &fakeIncrementalCaller{handler: func(call incrementalRawCall) (transport.JSONResult, error) {
+		if streamOf(call.In) == "all" && call.In["pageNo"] == 1 {
+			return filingPage(t, nil, fullPage...), nil
+		}
+		return noFilings(), nil
+	}}
+	inc, err := NewIncremental(IncrementalConfig{
+		Store: store, Caller: caller, ListedRecords: listedRecords(), LatestYear: 2025,
+		Cutoff: testNow().AddDate(0, 0, -1), Now: testNow(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = inc.Run(context.Background(), state)
+	if err == nil || !strings.Contains(err.Error(), "total_page missing") {
+		t.Fatalf("want total_page-missing error on a full page, got %v", err)
+	}
+	if state.Cursor != "20260708" {
+		t.Fatalf("cursor advanced despite a suspected-truncated page: %s", state.Cursor)
+	}
+	path, _ := store.filingsPath("00126380")
+	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("suspected-truncated page reached the timeline: %v", statErr)
+	}
+}
+
+// TestIncrementalMissingTotalPageOnPartialPageStaysValid is the control case:
+// a short page with no total_page is a normal, complete response and must
+// not be rejected.
+func TestIncrementalMissingTotalPageOnPartialPageStaysValid(t *testing.T) {
+	store, _ := NewFileStore(t.TempDir())
+	state := testState("20260708")
+	caller := &fakeIncrementalCaller{handler: func(call incrementalRawCall) (transport.JSONResult, error) {
+		if streamOf(call.In) == "all" && call.In["pageNo"] == 1 {
+			return filingPage(t, nil, map[string]any{
+				"corp_code": "00126380", "report_nm": "공시1", "rcept_no": "r1", "rcept_dt": "20260709",
+			}), nil
+		}
+		return noFilings(), nil
+	}}
+	inc, err := NewIncremental(IncrementalConfig{
+		Store: store, Caller: caller, ListedRecords: listedRecords(), LatestYear: 2025,
+		Cutoff: testNow().AddDate(0, 0, -1), Now: testNow(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inc.Run(context.Background(), state); err != nil {
+		t.Fatal(err)
+	}
+	if state.Cursor != "20260709" {
+		t.Fatalf("cursor=%s, want 20260709", state.Cursor)
+	}
+	assertFilingReceipts(t, store, "00126380", []string{"r1"})
+}
+
 func TestIncrementalNeverCommitsToday(t *testing.T) {
 	store, _ := NewFileStore(t.TempDir())
 	state := testState("20260709")

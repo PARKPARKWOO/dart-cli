@@ -279,6 +279,101 @@ func TestPendingIgnoresAndCleansAtomicTemps(t *testing.T) {
 	}
 }
 
+// TestDeletePendingPrunesEmptyCorpAndOpDirs guards against a stale pending
+// dir surviving its last marker: the deployed HTTP stale-check treats any
+// existing pending/<corp>/<op> dir - even an empty one - as "stale", which
+// would permanently poison the cache-first adapter for that company.
+func TestDeletePendingPrunesEmptyCorpAndOpDirs(t *testing.T) {
+	s := newTestStore(t)
+	p := Pending{CorpCode: "00126380", Op: "fs.full", Year: "2025", SourceDate: "20260709", Reason: "annual_filing"}
+	if err := s.EnqueuePending(p); err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.PendingPath(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opDir := filepath.Dir(path)
+	corpDir := filepath.Dir(opDir)
+
+	if err := s.DeletePending(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(opDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("op dir must be pruned once its last marker is gone: err=%v", err)
+	}
+	if _, err := os.Stat(corpDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("corp dir must be pruned once empty: err=%v", err)
+	}
+}
+
+// TestDeletePendingKeepsDirWithSiblingMarker ensures pruning only removes
+// directories that actually emptied out - a sibling marker under the same
+// op dir (e.g. a different year) must keep both the marker and the dir.
+func TestDeletePendingKeepsDirWithSiblingMarker(t *testing.T) {
+	s := newTestStore(t)
+	a := Pending{CorpCode: "00126380", Op: "fs.full", Year: "2025", SourceDate: "20260709", Reason: "annual_filing"}
+	b := a
+	b.Year = "2024"
+	if err := s.EnqueuePending(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnqueuePending(b); err != nil {
+		t.Fatal(err)
+	}
+	pathA, err := s.PendingPath(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pathB, err := s.PendingPath(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opDir := filepath.Dir(pathA)
+
+	if err := s.DeletePending(a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(opDir); err != nil {
+		t.Fatalf("op dir must survive while a sibling marker remains: %v", err)
+	}
+	if _, err := os.Stat(pathB); err != nil {
+		t.Fatalf("sibling marker must be untouched: %v", err)
+	}
+}
+
+// TestCleanupPendingTempsPrunesOrphanedEmptyDirs covers the CleanupPendingTemps
+// side of the same leak: removing the last file in a dir (here an orphaned
+// atomic-write temp, not a committed marker) must prune the now-empty
+// op and corp dirs too.
+func TestCleanupPendingTempsPrunesOrphanedEmptyDirs(t *testing.T) {
+	s := newTestStore(t)
+	p := Pending{CorpCode: "00126380", Op: "fs.full", Year: "2025", SourceDate: "20260709", Reason: "annual_filing"}
+	path, err := s.PendingPath(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opDir := filepath.Dir(path)
+	corpDir := filepath.Dir(opDir)
+	if err := os.MkdirAll(opDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	temp := filepath.Join(opDir, ".tmp-orphan")
+	if err := os.WriteFile(temp, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.CleanupPendingTemps(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(opDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("op dir must be pruned once its only temp file is gone: err=%v", err)
+	}
+	if _, err := os.Stat(corpDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("corp dir must be pruned once empty: err=%v", err)
+	}
+}
+
 func TestMergeFilingsNewWinsAndSorts(t *testing.T) {
 	s := newTestStore(t)
 	first := []map[string]any{
