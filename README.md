@@ -182,6 +182,84 @@ opendart call fs.full -p corpCode=00126380 -p year=2024 --pretty
 opendart call corp.find -p query=005930 | jq '.candidates[0].corp_code'
 ```
 
+### `opendart sync` — 상장사 전체 일일 로컬 캐시
+
+corpCode 스냅샷에서 `stock_code`를 보유한 법인(2026-07-10 기준 약 4,000곳)의 DART 원본
+JSON을 최근 5개 사업연도 범위로 로컬에 유지한다. 회사당 연도형 15개 오퍼레이션 × 5년과
+비연도형 3개 오퍼레이션, 총 78개 결과가 대상이다. 실제 대상 수는 `sync status`가 표시한다.
+
+```bash
+# 전일까지의 공시 증분을 먼저 반영하고 남은 일일 예산으로 백필
+opendart sync run
+
+# 일일 sync API 시도 예산과 캐시 위치 지정
+opendart sync run --budget 10000 --cache-dir /path/to/opendart-cache
+
+# API 호출이나 상태 변경 없이 로컬 진행률 확인
+opendart sync status --pretty
+opendart sync status --cache-dir /path/to/opendart-cache
+```
+
+- 기본 예산은 KST 날짜당 18,000회이며 허용 범위는 1~20,000이다. 이 장부는 sync가 시도한
+  호출만 세며 같은 키를 사용하는 수동 CLI/MCP 호출은 알 수 없다.
+- 쿼터(020), DART 점검(800), 설정 예산 소진은 재개 가능한 정상 중단이다. `sync run`은
+  `stop_reason`이 포함된 JSON summary를 출력하고 exit 0으로 끝난다.
+- 약 4,000곳이면 전체 콜드스타트는 약 31만 콜로 기본 예산에서 약 18일이 걸린다. 최신
+  스냅샷인 Tier 1(회사당 18개)은 약 7.2만 콜로 증분 오버헤드를 제외하면 약 4일이다.
+- 매 실행은 KST 기준 전일까지의 공시를 날짜별로 수집한다. 사업보고서와 지분공시가 만든
+  갱신 작업은 `pending/`에 먼저 기록되므로 네트워크 오류나 프로세스 종료 뒤에도 재개된다.
+- 공시 목록보다 구조화 API 반영이 늦어 pending 결과가 013인 경우, 다음 닫힌 KST 날짜에 한 번
+  더 확인한 뒤 최종 empty 체크포인트로 확정한다.
+- `sync status`는 API 키를 조회하거나 DART API를 호출하지 않으며 파일도 수정하지 않는다.
+
+기본 루트는 `~/.local/share/opendart-cache`이고 `OPENDART_CACHE_DIR`로 바꿀 수 있다.
+명령의 `--cache-dir`가 환경변수보다 우선한다.
+
+```text
+~/.local/share/opendart-cache/
+├── corp/<corp_code>/<op>/<year>.json   # 연도형 DART 원본 JSON
+├── corp/<corp_code>/<op>.json          # 비연도형 DART 원본 JSON
+├── corp/<corp_code>/filings.jsonl      # 접수번호로 중복 제거한 공시 타임라인
+├── pending/<corp_code>/<op>/<key>.json # 증분/TTL 갱신의 내구성 마커
+├── state.json                          # cursor와 sync 쿼터 장부
+└── run.lock                            # 중복 실행 방지
+```
+
+성공 결과는 DART가 보낸 JSON bytes를 그대로 저장한다. 데이터 없음(013)도
+`{"status":"013"}` 파일로 저장하여 같은 대상을 반복 호출하지 않는다. 기존 `opendart call`과
+MCP의 정규화 출력 계약은 바뀌지 않는다.
+
+#### macOS launchd 일일 실행
+
+저장소의 installer는 매일 07:30 실행, `RunAtLoad=true`, `/usr/bin/caffeinate -i`가 설정된
+사용자 LaunchAgent를 만든다. `--dry-run`과 `--output`은 plist만 생성하며 launchd를 건드리지 않는다.
+installer는 지정한 바이너리에서 `opendart sync --help`가 성공하는지도 검증하므로 v0.1.1 같은
+구버전을 실수로 등록하지 않는다.
+
+LaunchAgent는 현재 셸의 `OPENDART_API_KEY`, `OPENDART_PROFILE`,
+`OPENDART_SECRETS_PASSPHRASE`를 자동 상속하지 않는다. 기본 프로파일의 macOS Keychain에 키를
+저장하고 아래 상태를 확인한 뒤 설치하는 구성을 권장한다.
+
+```bash
+echo "YOUR_API_KEY" | opendart auth set-key
+opendart auth status --pretty
+opendart sync --help
+```
+
+```bash
+# 경로와 XML을 포함한 최종 plist를 stdout으로 검토
+./deploy/launchd/install.sh --dry-run --binary "$(command -v opendart)" > /tmp/com.hecto.opendart-sync.plist
+plutil -lint /tmp/com.hecto.opendart-sync.plist
+
+# 명시적으로 요청할 때만 기존 agent를 교체하고 bootstrap
+./deploy/launchd/install.sh install --binary "$(command -v opendart)"
+```
+
+label은 `com.hecto.opendart-sync`이며 로그는 기본적으로
+`~/.local/state/opendart/logs/daily-sync.{stdout,stderr}.log`에 기록된다.
+`RunAtLoad=true`이므로 `install`의 bootstrap 직후 첫 sync가 바로 시작되어 일일 예산을 사용할 수
+있다. 로그는 자동 회전하지 않으므로 운영 환경의 정기 로그 정리 정책에 포함해야 한다.
+
 ---
 
 ## MCP 서버
@@ -215,6 +293,7 @@ claude mcp add opendart -- /usr/local/bin/opendart mcp serve
 | `OPENDART_PROFILE` | `default` | config 프로파일 이름 |
 | `OPENDART_CONFIG_DIR` | `~/.config/opendart` | config 파일 위치 |
 | `OPENDART_STATE_DIR` | `~/.local/state/opendart` | corp_code 캐시 위치 |
+| `OPENDART_CACHE_DIR` | `~/.local/share/opendart-cache` | 상장사 일일 sync 결과·상태·pending 루트 |
 | `OPENDART_SECRETS_PASSPHRASE` | — | 암호화 파일 시크릿 스토어 패스프레이즈 |
 | `OPENDART_INSECURE_STORE` | `0` | `1`로 설정 시 평문 파일 스토어 허용 |
 | `OPENDART_SMOKE` | — | `1`로 설정 시 smoke 테스트 실행 (실 API 호출) |
@@ -230,20 +309,25 @@ DART API는 HTTP 200에 에러를 담는다. `status` 필드가 진실:
 | `000` | 정상 |
 | `013` | 데이터 없음 (에러 아님 — 빈 결과 반환) |
 | `020` | 쿼터 초과 |
-| `010/011/012/014` | 인증키 오류 |
+| `010/011/012/014/901` | 인증키·계정 오류 |
 | `021` | 100사 한도 초과 |
 | `100` | 파라미터 오류 |
+| `101` | 부적절한 접근 |
 | `800` | 시스템 점검 중 |
+| `900` | 정의되지 않은 일시 오류 (sync는 1회 재시도) |
 
 ### exit code
 
 | code | 원인 |
 |------|------|
-| `0` | 성공 (빈 결과 포함) |
+| `0` | 성공 (빈 결과 포함, sync의 예산·020·800 정상 중단 포함) |
 | `1` | API 오류 |
 | `2` | 키 오류 |
 | `3` | 사용 오류 (잘못된 파라미터 등) |
-| `4` | 쿼터 초과 (status 020) |
+| `4` | 일반 `call`의 쿼터 초과 (status 020) |
+
+`sync run`은 020/800/설정 예산 소진을 재개 가능한 정상 중단으로 취급해 JSON의
+`stop_reason`에 남기고 exit 0으로 종료한다. 일반 `opendart call`의 020은 exit 4다.
 
 ---
 
@@ -263,7 +347,10 @@ DART API는 HTTP 200에 에러를 담는다. `status` 필드가 진실:
 ```bash
 export OPENDART_API_KEY=your_key
 export OPENDART_SMOKE=1
-go test -tags smoke ./smoke/ -v
+go test -tags smoke ./smoke/ -count=1 -v
+
+# 일일 sync만 격리 검증: corpCode refresh 2회 + 실제 데이터 최대 6회
+go test -tags smoke ./smoke/ -run '^TestSmokeDailySyncIsolated$' -count=1 -v
 ```
 
 테스트 함수:
@@ -271,3 +358,5 @@ go test -tags smoke ./smoke/ -v
 - `TestSmokeCacheRefresh` — corpCode.xml 다운로드 및 10만+ 레코드 확인
 - `TestSmokeCoupangScenario` — 비상장 쿠팡(주) 검색·개황·재무·최대주주 (v1 팩트시트 시나리오)
 - `TestSmokeSamsungListedPath` — 종목코드 005930 검색·2024 재무제표·배당 데이터 (DS002 경로 검증)
+- `TestSmokeDailySyncIsolated` — 삼성전자·SK하이닉스의 temp cache에서 제한된 6개 target을
+  채우고, 재실행 시 같은 target을 다시 호출하지 않는지 검증

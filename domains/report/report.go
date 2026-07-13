@@ -14,6 +14,21 @@ import (
 
 var validReprt = map[string]bool{"11011": true, "11012": true, "11013": true, "11014": true}
 
+func periodicQuery(in map[string]any) (url.Values, error) {
+	reprt := registry.Str(in, "reprtCode")
+	if reprt == "" {
+		reprt = "11011"
+	}
+	if !validReprt[reprt] {
+		return nil, fmt.Errorf("invalid reprtCode %q (11011|11012|11013|11014)", reprt)
+	}
+	return url.Values{
+		"corp_code":  {registry.Str(in, "corpCode")},
+		"bsns_year":  {registry.Str(in, "year")},
+		"reprt_code": {reprt},
+	}, nil
+}
+
 // Periodic builds the standard DS002 op: corp_code + bsns_year + reprt_code
 // → {list, count}. Exported so domains/holder reuses it for hyslr*.
 func Periodic(name, summary, path string) registry.Operation {
@@ -25,21 +40,14 @@ func Periodic(name, summary, path string) registry.Operation {
 			{Name: "reprtCode", In: "query", Type: "string", Required: false, Desc: "11011 사업(기본)/11012/11013/11014"},
 		},
 		Invoke: func(ctx context.Context, env registry.Env, in map[string]any) (any, error) {
-			reprt := registry.Str(in, "reprtCode")
-			if reprt == "" {
-				reprt = "11011"
-			}
-			if !validReprt[reprt] {
-				return nil, fmt.Errorf("invalid reprtCode %q (11011|11012|11013|11014)", reprt)
+			q, err := periodicQuery(in)
+			if err != nil {
+				return nil, err
 			}
 			var resp struct {
 				List []map[string]any `json:"list"`
 			}
-			err := env.Client.Get(ctx, path, url.Values{
-				"corp_code":  {registry.Str(in, "corpCode")},
-				"bsns_year":  {registry.Str(in, "year")},
-				"reprt_code": {reprt},
-			}, &resp)
+			err = env.Client.Get(ctx, path, q, &resp)
 			if errors.Is(err, transport.ErrNoData) {
 				return map[string]any{"list": []map[string]any{}, "count": 0}, nil
 			}
@@ -47,6 +55,13 @@ func Periodic(name, summary, path string) registry.Operation {
 				return nil, err
 			}
 			return map[string]any{"list": resp.List, "count": len(resp.List)}, nil
+		},
+		InvokeRaw: func(ctx context.Context, env registry.Env, in map[string]any) (transport.JSONResult, error) {
+			q, err := periodicQuery(in)
+			if err != nil {
+				return transport.JSONResult{}, err
+			}
+			return env.Client.GetJSON(ctx, path, q)
 		},
 	}
 }

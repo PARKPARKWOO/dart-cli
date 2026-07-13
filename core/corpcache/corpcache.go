@@ -16,6 +16,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -40,6 +42,7 @@ type Cache struct {
 	byCode    map[string]int
 	byStock   map[string]int
 	byName    map[string][]int // fold-case exact
+	persist   func(path string, data []byte) error
 }
 
 func Open(dir string) *Cache {
@@ -62,6 +65,10 @@ type stored struct {
 	Records   []Record  `json:"records"`
 }
 
+// RefreshValidator can reject a parsed snapshot before either disk or memory
+// is changed. The slices passed to it are defensive copies.
+type RefreshValidator func(current, candidate []Record) error
+
 func (c *Cache) Load() error {
 	b, err := os.ReadFile(c.path())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -81,6 +88,12 @@ func (c *Cache) Load() error {
 }
 
 func (c *Cache) Refresh(ctx context.Context, fetch func(ctx context.Context) ([]byte, error)) error {
+	return c.RefreshValidated(ctx, fetch, nil)
+}
+
+// RefreshValidated performs the same transactional refresh as Refresh, with
+// an optional domain-specific sanity check before the commit point.
+func (c *Cache) RefreshValidated(ctx context.Context, fetch func(ctx context.Context) ([]byte, error), validate RefreshValidator) error {
 	b, err := fetch(ctx)
 	if err != nil {
 		return err
@@ -89,21 +102,76 @@ func (c *Cache) Refresh(ctx context.Context, fetch func(ctx context.Context) ([]
 	if err != nil {
 		return err
 	}
-	c.fetchedAt = time.Now()
-	c.records = recs
-	c.index()
-	out, err := json.Marshal(stored{FetchedAt: c.fetchedAt, Records: recs})
+	if validate != nil {
+		current := append([]Record(nil), c.records...)
+		candidate := append([]Record(nil), recs...)
+		if err := validate(current, candidate); err != nil {
+			return fmt.Errorf("reject corp cache snapshot: %w", err)
+		}
+	}
+	fetchedAt := time.Now()
+	byCode, byStock, byName := buildIndexes(recs)
+	out, err := json.Marshal(stored{FetchedAt: fetchedAt, Records: recs})
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(c.dir, 0o700); err != nil {
 		return err
 	}
-	tmp := c.path() + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+	persist := c.persist
+	if persist == nil {
+		persist = persistCacheFile
+	}
+	if err := persist(c.path(), out); err != nil {
 		return err
 	}
-	return os.Rename(tmp, c.path())
+
+	// Disk is the commit point. Publish the matching in-memory snapshot only
+	// after the fully synced file has been atomically installed.
+	c.fetchedAt = fetchedAt
+	c.records = recs
+	c.byCode = byCode
+	c.byStock = byStock
+	c.byName = byName
+	return nil
+}
+
+func persistCacheFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".corpcode.json.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 func (c *Cache) Status() (int, time.Time, bool) {
@@ -118,18 +186,37 @@ func (c *Cache) ByCode(corpCode string) (Record, bool) {
 	return c.records[i], true
 }
 
-func (c *Cache) index() {
-	c.byCode = make(map[string]int, len(c.records))
-	c.byStock = map[string]int{}
-	c.byName = map[string][]int{}
-	for i, r := range c.records {
-		c.byCode[r.CorpCode] = i
+// Listed returns a stable snapshot of listed corporations. The returned
+// slice does not alias Cache storage and is ordered by corp_code so callers
+// can build deterministic work queues.
+func (c *Cache) Listed() []Record {
+	out := make([]Record, 0, len(c.records))
+	for _, r := range c.records {
 		if r.StockCode != "" {
-			c.byStock[r.StockCode] = i
+			out = append(out, r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CorpCode < out[j].CorpCode })
+	return out
+}
+
+func (c *Cache) index() {
+	c.byCode, c.byStock, c.byName = buildIndexes(c.records)
+}
+
+func buildIndexes(records []Record) (map[string]int, map[string]int, map[string][]int) {
+	byCode := make(map[string]int, len(records))
+	byStock := map[string]int{}
+	byName := map[string][]int{}
+	for i, r := range records {
+		byCode[r.CorpCode] = i
+		if r.StockCode != "" {
+			byStock[r.StockCode] = i
 		}
 		k := strings.ToLower(r.CorpName)
-		c.byName[k] = append(c.byName[k], i)
+		byName[k] = append(byName[k], i)
 	}
+	return byCode, byStock, byName
 }
 
 // ParseZip extracts CORPCODE.xml from the DART ZIP and parses records,

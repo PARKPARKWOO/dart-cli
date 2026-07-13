@@ -10,6 +10,12 @@ import (
 	"github.com/PARKPARKWOO/dart-cli/core/transport"
 )
 
+const profilePath = "/company.json"
+
+func profileQuery(in map[string]any) url.Values {
+	return url.Values{"corp_code": {registry.Str(in, "corpCode")}}
+}
+
 func Register() {
 	registry.Register(registry.Operation{
 		Name: "corp.find", Summary: "회사명/종목코드/고유번호로 corp_code 검색 (로컬 캐시, 키 불필요)",
@@ -38,7 +44,7 @@ func Register() {
 		},
 		Invoke: func(ctx context.Context, env registry.Env, in map[string]any) (any, error) {
 			out := map[string]any{}
-			err := env.Client.Get(ctx, "/company.json", url.Values{"corp_code": {registry.Str(in, "corpCode")}}, &out)
+			err := env.Client.Get(ctx, profilePath, profileQuery(in), &out)
 			if errors.Is(err, transport.ErrNoData) {
 				return map[string]any{"found": false}, nil
 			}
@@ -47,6 +53,9 @@ func Register() {
 			}
 			out["found"] = true
 			return out, nil
+		},
+		InvokeRaw: func(ctx context.Context, env registry.Env, in map[string]any) (transport.JSONResult, error) {
+			return env.Client.GetJSON(ctx, profilePath, profileQuery(in))
 		},
 	})
 	registry.Register(registry.Operation{
@@ -66,9 +75,9 @@ func Register() {
 		KeyRequired: true,
 		Params:      []registry.Param{},
 		Invoke: func(ctx context.Context, env registry.Env, in map[string]any) (any, error) {
-			err := env.Cache.Refresh(ctx, func(ctx context.Context) ([]byte, error) {
+			err := env.Cache.RefreshValidated(ctx, func(ctx context.Context) ([]byte, error) {
 				return env.Client.GetRaw(ctx, "/corpCode.xml", nil)
-			})
+			}, env.CorpCacheRefreshValidator)
 			if err != nil {
 				return nil, err
 			}

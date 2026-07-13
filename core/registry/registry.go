@@ -14,8 +14,9 @@ import (
 
 // Env carries the runtime dependencies every Invoke receives.
 type Env struct {
-	Client *transport.Client
-	Cache  *corpcache.Cache
+	Client                    *transport.Client
+	Cache                     *corpcache.Cache
+	CorpCacheRefreshValidator corpcache.RefreshValidator
 }
 
 type Param struct {
@@ -32,6 +33,10 @@ type Operation struct {
 	KeyRequired bool // false = API key 없이 동작 (corp.find, cache.*)
 	Params      []Param
 	Invoke      func(ctx context.Context, env Env, in map[string]any) (any, error)
+	// InvokeRaw is optional. API-backed operations expose the validated DART
+	// response bytes here for consumers (such as sync) that must preserve the
+	// upstream JSON envelope. Local-only operations leave it nil.
+	InvokeRaw func(ctx context.Context, env Env, in map[string]any) (transport.JSONResult, error)
 }
 
 var (

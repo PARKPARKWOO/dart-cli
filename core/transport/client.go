@@ -28,13 +28,52 @@ type APIError struct {
 	Message string
 }
 
+// KeyError represents a local key lookup/storage failure before an HTTP
+// request is built. It shares exit semantics with DART authentication errors.
+type KeyError struct{ Message string }
+
+func (e *KeyError) Error() string { return redact.Apply(e.Message) }
+
 func (e *APIError) Error() string {
 	return redact.Apply(fmt.Sprintf("dart api error %s: %s", e.Status, e.Message))
 }
 
-func IsQuota(err error) bool    { return hasStatus(err, "020") }
+// requestError keeps retry classification without retaining a key-bearing
+// *url.Error. Its rendered message is safe to pass to CLI/log sinks.
+type requestError struct {
+	message   string
+	retryable bool
+}
+
+func (e *requestError) Error() string { return e.message }
+
+func IsQuota(err error) bool       { return hasStatus(err, "020") }
+func IsMaintenance(err error) bool { return hasStatus(err, "800") }
 func IsKeyError(err error) bool {
-	return hasStatus(err, "010") || hasStatus(err, "011") || hasStatus(err, "012") || hasStatus(err, "014")
+	var local *KeyError
+	return errors.As(err, &local) || hasStatus(err, "010") || hasStatus(err, "011") || hasStatus(err, "012") || hasStatus(err, "014") || hasStatus(err, "901")
+}
+
+// IsRetryable reports transient transport and DART failures. Caller-driven
+// context cancellation is deliberately non-retryable; client/network failures,
+// HTTP 408/429/5xx and DART 900 may be attempted once more by sync.
+func IsRetryable(err error) bool {
+	var re *requestError
+	if errors.As(err, &re) {
+		return re.retryable
+	}
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	if ae.Status == "900" {
+		return true
+	}
+	var code int
+	if _, scanErr := fmt.Sscanf(ae.Status, "http_%d", &code); scanErr != nil {
+		return false
+	}
+	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500 && code <= 599
 }
 
 func hasStatus(err error, s string) bool {
@@ -84,13 +123,25 @@ type envelope struct {
 	Message string `json:"message"`
 }
 
+// JSONResult preserves the exact JSON bytes received from DART while exposing
+// the common envelope fields needed for routing and checkpoint decisions.
+type JSONResult struct {
+	Raw     json.RawMessage
+	Status  string
+	Message string
+}
+
 func (c *Client) fetch(ctx context.Context, path string, params url.Values) (*http.Response, error) {
-	c.sem <- struct{}{}
+	select {
+	case c.sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, &requestError{message: "http: " + redact.Apply(ctx.Err().Error()), retryable: false}
+	}
 	defer func() { <-c.sem }()
 
 	k, err := c.key()
 	if err != nil {
-		return nil, fmt.Errorf("api key: %s", redact.Apply(err.Error()))
+		return nil, &KeyError{Message: "api key: " + redact.Apply(err.Error())}
 	}
 	redact.Register(k)
 	q := url.Values{}
@@ -102,11 +153,14 @@ func (c *Client) fetch(ctx context.Context, path string, params url.Values) (*ht
 	// 800 (maintenance) is returned immediately — DART maintenance windows outlast any sane in-process retry.
 	req, err := http.NewRequestWithContext(ctx, "GET", c.base+path+"?"+q.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return nil, &requestError{message: "request: " + redact.Apply(err.Error()), retryable: false}
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("http: %s", redact.Apply(err.Error()))
+		return nil, &requestError{
+			message:   "http: " + redact.Apply(err.Error()),
+			retryable: ctx.Err() == nil,
+		}
 	}
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
@@ -116,35 +170,51 @@ func (c *Client) fetch(ctx context.Context, path string, params url.Values) (*ht
 	return resp, nil
 }
 
-// Get performs a JSON API call. Status 013 → ErrNoData (caller turns it
-// into an empty result). Any non-000 status → *APIError.
-func (c *Client) Get(ctx context.Context, path string, params url.Values, out any) error {
+// GetJSON performs one JSON API call and preserves the response bytes exactly.
+// Status 000 and 013 are successful results; other DART statuses are typed
+// errors so callers can apply quota, maintenance, and retry policy.
+func (c *Client) GetJSON(ctx context.Context, path string, params url.Values) (JSONResult, error) {
 	resp, err := c.fetch(ctx, path, params)
 	if err != nil {
-		return err
+		return JSONResult{}, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
-		return fmt.Errorf("read: %s", redact.Apply(err.Error()))
+		return JSONResult{}, &requestError{
+			message:   "read: " + redact.Apply(err.Error()),
+			retryable: ctx.Err() == nil,
+		}
 	}
 	var env envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return fmt.Errorf("decode envelope: %s", redact.Apply(err.Error()))
+		return JSONResult{}, fmt.Errorf("decode envelope: %s", redact.Apply(err.Error()))
 	}
+	result := JSONResult{Raw: json.RawMessage(raw), Status: env.Status, Message: env.Message}
 	switch env.Status {
-	case "000":
-	case "013":
-		return ErrNoData
+	case "000", "013":
+		return result, nil
 	case "800":
-		return &APIError{Status: "800", Message: "DART 시스템 점검 중: " + redact.Apply(env.Message)}
+		return JSONResult{}, &APIError{Status: "800", Message: "DART 시스템 점검 중: " + redact.Apply(env.Message)}
 	default:
-		return &APIError{Status: env.Status, Message: redact.Apply(env.Message)}
+		return JSONResult{}, &APIError{Status: env.Status, Message: redact.Apply(env.Message)}
+	}
+}
+
+// Get performs a JSON API call. Status 013 → ErrNoData (caller turns it
+// into an empty result). Any non-000 status → *APIError.
+func (c *Client) Get(ctx context.Context, path string, params url.Values, out any) error {
+	result, err := c.GetJSON(ctx, path, params)
+	if err != nil {
+		return err
+	}
+	if result.Status == "013" {
+		return ErrNoData
 	}
 	if out == nil {
 		return nil
 	}
-	return json.Unmarshal(raw, out)
+	return json.Unmarshal(result.Raw, out)
 }
 
 // GetRaw fetches binary payloads (corpCode.xml ZIP). If DART answers
@@ -157,7 +227,10 @@ func (c *Client) GetRaw(ctx context.Context, path string, params url.Values) ([]
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
-		return nil, fmt.Errorf("read: %s", redact.Apply(err.Error()))
+		return nil, &requestError{
+			message:   "read: " + redact.Apply(err.Error()),
+			retryable: ctx.Err() == nil,
+		}
 	}
 	if strings.Contains(resp.Header.Get("Content-Type"), "json") {
 		var env envelope

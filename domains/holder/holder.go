@@ -12,6 +12,10 @@ import (
 	"github.com/PARKPARKWOO/dart-cli/domains/report"
 )
 
+func simpleQuery(in map[string]any) url.Values {
+	return url.Values{"corp_code": {registry.Str(in, "corpCode")}}
+}
+
 func simple(name, summary, path string) registry.Operation {
 	return registry.Operation{
 		Name: name, Summary: summary, KeyRequired: true,
@@ -22,7 +26,7 @@ func simple(name, summary, path string) registry.Operation {
 			var resp struct {
 				List []map[string]any `json:"list"`
 			}
-			err := env.Client.Get(ctx, path, url.Values{"corp_code": {registry.Str(in, "corpCode")}}, &resp)
+			err := env.Client.Get(ctx, path, simpleQuery(in), &resp)
 			if errors.Is(err, transport.ErrNoData) {
 				return map[string]any{"list": []map[string]any{}, "count": 0}, nil
 			}
@@ -30,6 +34,9 @@ func simple(name, summary, path string) registry.Operation {
 				return nil, err
 			}
 			return map[string]any{"list": resp.List, "count": len(resp.List)}, nil
+		},
+		InvokeRaw: func(ctx context.Context, env registry.Env, in map[string]any) (transport.JSONResult, error) {
+			return env.Client.GetJSON(ctx, path, simpleQuery(in))
 		},
 	}
 }

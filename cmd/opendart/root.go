@@ -13,6 +13,10 @@ import (
 )
 
 func newRoot(version string) *cobra.Command {
+	return newRootWithSyncDeps(version, productionSyncCommandDeps())
+}
+
+func newRootWithSyncDeps(version string, syncDeps syncCommandDeps) *cobra.Command {
 	domains.RegisterAll()
 	root := &cobra.Command{
 		Use:           "opendart",
@@ -29,7 +33,7 @@ func newRoot(version string) *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "opendart %s\n", version)
 		},
 	})
-	root.AddCommand(newOpsCmd(), newCallCmd(), newAuthCmd(), newMCPCmd())
+	root.AddCommand(newOpsCmd(), newCallCmd(), newAuthCmd(), newMCPCmd(), newSyncCmdWithDeps(syncDeps))
 	return root
 }
 

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -74,6 +75,48 @@ func TestCorpProfileNoDataIsFoundFalse(t *testing.T) {
 	}
 }
 
+func TestCorpProfileRawPreservesDARTEnvelope(t *testing.T) {
+	t.Cleanup(registry.Reset)
+	const body = `{"status":"000","message":"정상","corp_code":"00126380","corp_name":"삼성전자"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != profilePath || r.URL.Query().Get("corp_code") != "00126380" {
+			t.Errorf("unexpected %s %s", r.URL.Path, r.URL.RawQuery)
+		}
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	Register()
+	op, _ := registry.Get("corp.profile")
+	if op.InvokeRaw == nil {
+		t.Fatal("corp.profile missing InvokeRaw")
+	}
+	got, err := op.InvokeRaw(context.Background(), env(t, srv.URL), map[string]any{"corpCode": "00126380"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "000" || string(got.Raw) != body {
+		t.Fatalf("raw result=%+v", got)
+	}
+}
+
+func TestCorpProfileRaw013IsSuccessfulResult(t *testing.T) {
+	t.Cleanup(registry.Reset)
+	const body = `{"status":"013","message":"조회된 데이타가 없습니다."}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	Register()
+	op, _ := registry.Get("corp.profile")
+	got, err := op.InvokeRaw(context.Background(), env(t, srv.URL), map[string]any{"corpCode": "99999999"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "013" || string(got.Raw) != body {
+		t.Fatalf("raw result=%+v", got)
+	}
+}
+
 func TestCacheRefreshViaClient(t *testing.T) {
 	t.Cleanup(registry.Reset)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,6 +136,30 @@ func TestCacheRefreshViaClient(t *testing.T) {
 	}
 	if out.(map[string]any)["records"] != 1 {
 		t.Fatalf("out %+v", out)
+	}
+}
+
+func TestCacheRefreshValidatorRejectsBeforeCommit(t *testing.T) {
+	t.Cleanup(registry.Reset)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		w.Write(fixtureZip(t))
+	}))
+	defer srv.Close()
+	Register()
+	op, _ := registry.Get("cache.refresh")
+	cache := corpcache.Open(t.TempDir())
+	e := registry.Env{
+		Client: transport.New(srv.URL, testKey), Cache: cache,
+		CorpCacheRefreshValidator: func(_, _ []corpcache.Record) error {
+			return errors.New("suspicious partial snapshot")
+		},
+	}
+	if _, err := op.Invoke(context.Background(), e, map[string]any{}); err == nil || !strings.Contains(err.Error(), "suspicious partial") {
+		t.Fatalf("validator error=%v", err)
+	}
+	if records, _, _ := cache.Status(); records != 0 {
+		t.Fatalf("rejected snapshot published %d records", records)
 	}
 }
 

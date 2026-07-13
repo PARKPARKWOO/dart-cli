@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/PARKPARKWOO/dart-cli/core/transport"
 )
 
 func op() Operation {
@@ -22,6 +24,31 @@ func TestRegisterAndGet(t *testing.T) {
 	got, ok := Get("corp.find")
 	if !ok || got.Summary != "find corporation" {
 		t.Fatalf("ok=%v %+v", ok, got)
+	}
+}
+
+func TestInvokeRawIsOptionalAndPreserved(t *testing.T) {
+	t.Cleanup(Reset)
+	withoutRaw := op()
+	Register(withoutRaw)
+	got, _ := Get(withoutRaw.Name)
+	if got.InvokeRaw != nil {
+		t.Fatal("local operation must be allowed to omit InvokeRaw")
+	}
+
+	withRaw := op()
+	withRaw.Name = "corp.profile"
+	withRaw.InvokeRaw = func(context.Context, Env, map[string]any) (transport.JSONResult, error) {
+		return transport.JSONResult{Status: "000"}, nil
+	}
+	Register(withRaw)
+	got, _ = Get(withRaw.Name)
+	if got.InvokeRaw == nil {
+		t.Fatal("registry dropped InvokeRaw")
+	}
+	res, err := got.InvokeRaw(context.Background(), Env{}, nil)
+	if err != nil || res.Status != "000" {
+		t.Fatalf("raw result=%+v err=%v", res, err)
 	}
 }
 
