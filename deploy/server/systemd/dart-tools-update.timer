@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Gitea for dart tools releases every 10 minutes
+
+[Timer]
+OnCalendar=*:0/10
+RandomizedDelaySec=45
+Persistent=true
+Unit=dart-tools-update.service
+
+[Install]
+WantedBy=timers.target

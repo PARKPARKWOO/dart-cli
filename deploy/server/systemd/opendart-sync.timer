@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the OpenDART cache sync daily at 07:30 KST
+
+[Timer]
+OnCalendar=*-*-* 07:30:00 Asia/Seoul
+Persistent=true
+Unit=opendart-sync.service
+
+[Install]
+WantedBy=timers.target

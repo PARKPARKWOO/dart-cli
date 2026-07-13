@@ -1,0 +1,17 @@
+[Unit]
+Description=Serve the OpenDART cache over HTTP
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/dart-tools/environment
+ExecStart=%h/.local/libexec/dart-tools/serve-cache.sh
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

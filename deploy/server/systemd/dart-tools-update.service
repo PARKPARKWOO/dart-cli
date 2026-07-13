@@ -1,0 +1,11 @@
+[Unit]
+Description=Update opendart and nw from verified Gitea releases
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/dart-tools/environment
+ExecStart=%h/.local/libexec/dart-tools/update-tools.sh
+TimeoutStartSec=10min
+UMask=0077

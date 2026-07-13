@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the daily OpenDART cache sync
+Wants=network-online.target
+After=network-online.target dart-tools-update.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/dart-tools/environment
+ExecStart=%h/.local/libexec/dart-tools/sync-run.sh
+TimeoutStartSec=6h
+UMask=0077
