@@ -225,6 +225,11 @@ func (r *Runner) Run(ctx context.Context) (summary RunSummary, retErr error) {
 		return summary, err
 	}
 
+	// incrementalErr holds a non-stop incremental failure (e.g. one
+	// unparseable filing title) so the run can still spend its remaining
+	// budget on backfill instead of exiting empty-handed; it is returned
+	// below once backfill has had its turn, so the failure stays loud.
+	var incrementalErr error
 	if len(r.options.CorpCodes) == 0 && !summary.CorpCacheStale {
 		cutoff := dayStart(started).AddDate(0, 0, -1)
 		incremental, err := NewIncremental(IncrementalConfig{
@@ -244,41 +249,49 @@ func (r *Runner) Run(ctx context.Context) (summary RunSummary, retErr error) {
 				r.finalize(state, &summary, allowedCorps)
 				return summary, nil
 			}
-			return summary, fmt.Errorf("incremental sync: %w", err)
+			incrementalErr = fmt.Errorf("incremental sync: %w", err)
 		}
 	} else if len(r.options.CorpCodes) != 0 {
 		summary.Warnings = append(summary.Warnings, "scoped corp run skips incremental cursor advancement")
 	} else {
 		summary.Warnings = append(summary.Warnings, "stale corp cache skips incremental cursor advancement")
 	}
-	if err := r.processReadyPending(ctx, caller, state, allowedCorps, attemptedPending, &summary); err != nil {
-		if r.finishNormalStop(err, state, &summary) {
-			r.finalize(state, &summary, allowedCorps)
-			return summary, nil
-		}
-		return summary, err
-	}
 
-	if err := r.enqueueStaleProfiles(corps, started); err != nil {
-		return summary, err
-	}
-	if err := r.processReadyPending(ctx, caller, state, allowedCorps, attemptedPending, &summary); err != nil {
-		if r.finishNormalStop(err, state, &summary) {
-			r.finalize(state, &summary, allowedCorps)
-			return summary, nil
+	// Pending/profile bookkeeping only reflects a completed incremental pass;
+	// on a non-stop incremental failure, skip straight to backfill below.
+	if incrementalErr == nil {
+		if err := r.processReadyPending(ctx, caller, state, allowedCorps, attemptedPending, &summary); err != nil {
+			if r.finishNormalStop(err, state, &summary) {
+				r.finalize(state, &summary, allowedCorps)
+				return summary, nil
+			}
+			return summary, err
 		}
-		return summary, err
+
+		if err := r.enqueueStaleProfiles(corps, started); err != nil {
+			return summary, err
+		}
+		if err := r.processReadyPending(ctx, caller, state, allowedCorps, attemptedPending, &summary); err != nil {
+			if r.finishNormalStop(err, state, &summary) {
+				r.finalize(state, &summary, allowedCorps)
+				return summary, nil
+			}
+			return summary, err
+		}
 	}
 
 	if err := r.runBackfill(ctx, caller, corps, started, &summary); err != nil {
 		if r.finishNormalStop(err, state, &summary) {
 			r.finalize(state, &summary, allowedCorps)
-			return summary, nil
+			return summary, incrementalErr
+		}
+		if incrementalErr != nil {
+			return summary, errors.Join(incrementalErr, err)
 		}
 		return summary, err
 	}
 	r.finalize(state, &summary, allowedCorps)
-	return summary, nil
+	return summary, incrementalErr
 }
 
 func (r *Runner) loadOrInitializeState(now time.Time) (*State, error) {

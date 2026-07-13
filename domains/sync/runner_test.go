@@ -492,4 +492,54 @@ func TestRunnerNormalStopFromIncrementalPreservesCursor(t *testing.T) {
 	}
 }
 
+// TestRunnerBackfillsAfterUnparseableAnnualTitleFailsIncremental guards the
+// blast radius of one bad A001 title: incremental must still fail loud (fail
+// closed on the cursor), but the day's remaining budget must not be wasted —
+// backfill has to run, and a second run must be just as loud and just as
+// productive rather than getting stuck retrying the same failure forever.
+func TestRunnerBackfillsAfterUnparseableAnnualTitleFailsIncremental(t *testing.T) {
+	now := testNow()
+	badTitleCaller := func() *fakeOperationCaller {
+		return &fakeOperationCaller{onRaw: func(op string, in map[string]any) (transport.JSONResult, error) {
+			if op == "filing.list" {
+				if in["pblntfDetailTy"] == "A001" {
+					return filingPage(t, 1, map[string]any{
+						"corp_code": "00126380", "report_nm": "사업보고서", // missing "(YYYY.MM)": unparseable
+						"rcept_no": "bad001", "rcept_dt": "20260709",
+					}), nil
+				}
+				return noFilings(), nil
+			}
+			return transport.JSONResult{Raw: []byte(`{"status":"000"}`), Status: "000"}, nil
+		}}
+	}
+
+	store := newTestStore(t)
+	env := runnerEnv(t, now)
+	first := runnerWithFake(t, store, env, now, RunnerOptions{Budget: 20_000}, badTitleCaller())
+	firstSummary, err := first.Run(context.Background())
+	if err == nil || !stringsContains(err.Error(), "invalid A001 report name") {
+		t.Fatalf("expected parse failure to surface, got err=%v summary=%+v", err, firstSummary)
+	}
+	if firstSummary.CursorBefore != "20260708" || firstSummary.CursorAfter != "20260708" {
+		t.Fatalf("cursor must not advance past the failed date: %+v", firstSummary)
+	}
+	if firstSummary.Backfill.Attempted == 0 || firstSummary.Backfill.Written == 0 {
+		t.Fatalf("backfill must still spend the day's budget: %+v", firstSummary)
+	}
+	complete, err := store.HasResult("00126380", "corp.profile", "")
+	if err != nil || !complete {
+		t.Fatalf("backfill cache write missing: complete=%v err=%v", complete, err)
+	}
+
+	second := runnerWithFake(t, store, env, now, RunnerOptions{Budget: 20_000}, badTitleCaller())
+	secondSummary, err := second.Run(context.Background())
+	if err == nil || !stringsContains(err.Error(), "invalid A001 report name") {
+		t.Fatalf("second run must stay loud, got err=%v summary=%+v", err, secondSummary)
+	}
+	if secondSummary.CursorAfter != "20260708" {
+		t.Fatalf("second run cursor=%+v", secondSummary)
+	}
+}
+
 func stringsContains(s, sub string) bool { return len(sub) == 0 || strings.Index(s, sub) >= 0 }
