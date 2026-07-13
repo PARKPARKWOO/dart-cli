@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"time"
 
 	"github.com/PARKPARKWOO/dart-cli/core/corpcache"
@@ -570,9 +569,4 @@ func countAllowedPending(pending []Pending, allowed map[string]bool) int {
 		}
 	}
 	return count
-}
-
-// runnerJobLabel is deliberately stable for test diagnostics.
-func runnerJobLabel(job Job) string {
-	return strconv.Itoa(job.Tier) + "/" + job.CorpCode + "/" + job.Op + "/" + displayYear(job.Year)
 }

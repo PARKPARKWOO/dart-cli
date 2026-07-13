@@ -37,10 +37,6 @@ func productionSyncCommandDeps() syncCommandDeps {
 	}
 }
 
-func newSyncCmd() *cobra.Command {
-	return newSyncCmdWithDeps(productionSyncCommandDeps())
-}
-
 func newSyncCmdWithDeps(deps syncCommandDeps) *cobra.Command {
 	var cacheDir string
 	cmd := &cobra.Command{
@@ -81,9 +77,13 @@ func newSyncRunCmd(deps syncCommandDeps, cacheDir *string) *cobra.Command {
 				// still spent budget) leaves a populated, useful summary
 				// alongside the error. Print it to stderr so a cron operator
 				// keeps visibility into what actually happened; stdout stays
-				// reserved for success output. summary.StartedAt is unset
-				// only on the guard-clause paths that returned before any
-				// work began, so it doubles as the "meaningful" sentinel.
+				// reserved for success output. Runner.Run sets StartedAt as
+				// its first action, before it ever acquires the run lock, so
+				// StartedAt is empty only when Run returned via its top-level
+				// nil-receiver guard without doing any work at all; every
+				// other return path (including lock acquisition failures)
+				// populates it. That's what distinguishes a meaningful
+				// summary worth printing from a zero-value one.
 				if summary.StartedAt != "" {
 					_ = emitTo(cmd.ErrOrStderr(), cmd, summary)
 				}

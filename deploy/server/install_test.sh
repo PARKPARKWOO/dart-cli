@@ -41,4 +41,13 @@ set -e
 [ "$FAIL_RC" -eq 7 ] || { echo "expected sync-run.sh to exit 7, got $FAIL_RC"; exit 1; }
 grep -q "exit=7" "$TMP/sync-fail.log"
 
+set +e
+OPENDART_BIN="$TMP/fake-opendart" OPENDART_KEY_FILE="$TMP/key" \
+  OPENDART_CACHE_DIR="$TMP/cache" OPENDART_SYNC_LOG="$TMP/no-such-dir/sync.log" \
+  bash sync-run.sh
+UNWRITABLE_RC=$?
+set -e
+[ "$UNWRITABLE_RC" -ne 0 ] || { echo "expected sync-run.sh to fail loud on an unwritable LOG, got 0"; exit 1; }
+[ -e "$TMP/no-such-dir" ] && { echo "sync-run.sh should not have created $TMP/no-such-dir"; exit 1; }
+
 echo "PASS"

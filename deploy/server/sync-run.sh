@@ -5,6 +5,7 @@ BIN="${OPENDART_BIN:-$HOME/bin/opendart}"
 KEY_FILE="${OPENDART_KEY_FILE:-$HOME/.opendart_key}"
 export OPENDART_CACHE_DIR="${OPENDART_CACHE_DIR:-$HOME/opendart-cache}"
 LOG="${OPENDART_SYNC_LOG:-$HOME/opendart-sync.log}"
+touch "$LOG" 2>/dev/null || { echo "sync-run: cannot write $LOG" >&2; exit 1; }
 RC=0
 {
   echo "=== $(date '+%F %T') sync run start ==="
