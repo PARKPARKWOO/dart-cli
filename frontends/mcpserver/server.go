@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
 	mcpsrv "github.com/mark3labs/mcp-go/server"
@@ -16,14 +15,17 @@ import (
 
 // RunOp is the single execution path for every tool.
 func RunOp(ctx context.Context, env registry.Env, opName string, in map[string]any) (any, error) {
-	op, ok := registry.Get(opName)
-	if !ok {
-		return nil, fmt.Errorf("unknown operation %q", opName)
+	return RunOpWithInvoker(ctx, registry.EnvInvoker{Env: env}, opName, in)
+}
+
+// RunOpWithInvoker is the frontend boundary used by the benchmark-only remote
+// launcher. Production Serve supplies an EnvInvoker and therefore preserves
+// the existing local registry path.
+func RunOpWithInvoker(ctx context.Context, invoker registry.Invoker, opName string, in map[string]any) (any, error) {
+	if invoker == nil {
+		return nil, errors.New("operation invoker unavailable")
 	}
-	if err := registry.ValidateParams(op, in); err != nil {
-		return nil, err
-	}
-	out, err := op.Invoke(ctx, env, in)
+	out, err := invoker.Invoke(ctx, opName, in)
 	if err != nil {
 		return nil, errors.New(redact.Apply(err.Error()))
 	}
@@ -107,8 +109,29 @@ func resultJSON(v any) (string, bool) {
 // Serve runs the MCP server on stdio. NOTE: mcp-go's ServeStdio manages
 // its own signals; ctx is not honored for cancellation.
 func Serve(ctx context.Context, env registry.Env, version string) error {
+	return ServeWithInvoker(ctx, registry.EnvInvoker{Env: env}, version)
+}
+
+// ServeWithInvoker serves the same curated MCP tools while delegating
+// operation execution to invoker. It exists for the isolated benchmark
+// launcher; the production command continues to call Serve.
+func ServeWithInvoker(ctx context.Context, invoker registry.Invoker, version string) error {
+	return ServeWithInvokerAndCatalog(ctx, invoker, version, nil)
+}
+
+// ServeWithInvokerAndCatalog keeps the full production MCP tool definitions
+// while allowing an isolated benchmark to constrain opendart_ops metadata.
+// A nil catalog preserves the production registry catalog.
+func ServeWithInvokerAndCatalog(ctx context.Context, invoker registry.Invoker, version string, catalog []registry.Operation) error {
+	restricted := catalog != nil
+	if catalog == nil {
+		catalog = registry.All()
+	} else {
+		catalog = append([]registry.Operation(nil), catalog...)
+	}
 	s := mcpsrv.NewMCPServer("opendart", version)
-	for _, sp := range specs {
+	selectedSpecs, includeEscapeTools := toolSurface(catalog, restricted)
+	for _, sp := range selectedSpecs {
 		sp := sp
 		s.AddTool(mcplib.NewTool(sp.name, append([]mcplib.ToolOption{mcplib.WithDescription(sp.desc)}, sp.opts...)...),
 			func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
@@ -129,7 +152,7 @@ func Serve(ctx context.Context, env registry.Env, version string) error {
 						delete(mapped, "__op")
 					}
 				}
-				out, err := RunOp(ctx, env, opName, mapped)
+				out, err := RunOpWithInvoker(ctx, invoker, opName, mapped)
 				if err != nil {
 					return mcplib.NewToolResultError(err.Error()), nil
 				}
@@ -140,36 +163,60 @@ func Serve(ctx context.Context, env registry.Env, version string) error {
 				return mcplib.NewToolResultText(txt), nil
 			})
 	}
-	s.AddTool(mcplib.NewTool("opendart_ops", mcplib.WithDescription("전체 오퍼레이션 목록 (opendart_call용)")),
-		func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
-			type opInfo struct {
-				Name, Summary string
-				KeyRequired   bool
-			}
-			var out []opInfo
-			for _, op := range registry.All() {
-				out = append(out, opInfo{op.Name, op.Summary, op.KeyRequired})
-			}
-			txt, _ := resultJSON(out)
-			return mcplib.NewToolResultText(txt), nil
-		})
-	s.AddTool(mcplib.NewTool("opendart_call",
-		mcplib.WithDescription("레지스트리 오퍼레이션 직접 호출 (escape hatch — DS002 보고서 항목 등)"),
-		mcplib.WithString("op", mcplib.Required(), mcplib.Description("operation name from opendart_ops")),
-		mcplib.WithObject("args", mcplib.Description("operation params"))),
-		func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
-			args := req.GetArguments()
-			opName, _ := args["op"].(string)
-			opArgs, _ := args["args"].(map[string]any)
-			if opArgs == nil {
-				opArgs = map[string]any{}
-			}
-			out, err := RunOp(ctx, env, opName, opArgs)
-			if err != nil {
-				return mcplib.NewToolResultError(err.Error()), nil
-			}
-			txt, _ := resultJSON(out)
-			return mcplib.NewToolResultText(txt), nil
-		})
+	if includeEscapeTools {
+		s.AddTool(mcplib.NewTool("opendart_ops", mcplib.WithDescription("전체 오퍼레이션 목록 (opendart_call용)")),
+			func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+				type opInfo struct {
+					Name, Summary string
+					KeyRequired   bool
+				}
+				var out []opInfo
+				for _, op := range catalog {
+					out = append(out, opInfo{op.Name, op.Summary, op.KeyRequired})
+				}
+				txt, _ := resultJSON(out)
+				return mcplib.NewToolResultText(txt), nil
+			})
+		s.AddTool(mcplib.NewTool("opendart_call",
+			mcplib.WithDescription("레지스트리 오퍼레이션 직접 호출 (escape hatch — DS002 보고서 항목 등)"),
+			mcplib.WithString("op", mcplib.Required(), mcplib.Description("operation name from opendart_ops")),
+			mcplib.WithObject("args", mcplib.Description("operation params"))),
+			func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+				args := req.GetArguments()
+				opName, _ := args["op"].(string)
+				opArgs, _ := args["args"].(map[string]any)
+				if opArgs == nil {
+					opArgs = map[string]any{}
+				}
+				out, err := RunOpWithInvoker(ctx, invoker, opName, opArgs)
+				if err != nil {
+					return mcplib.NewToolResultError(err.Error()), nil
+				}
+				txt, _ := resultJSON(out)
+				return mcplib.NewToolResultText(txt), nil
+			})
+	}
 	return mcpsrv.ServeStdio(s)
+}
+
+// toolSurface makes the L1 one-operation contract server-enforced rather than
+// relying only on the Codex-side enabled_tools filter. Production and the L2
+// full catalog retain the complete curated + escape-hatch tool surface.
+func toolSurface(catalog []registry.Operation, restricted bool) ([]toolSpec, bool) {
+	if !restricted {
+		return append([]toolSpec(nil), specs...), true
+	}
+	allowed := make(map[string]struct{}, len(catalog))
+	for _, operation := range catalog {
+		allowed[operation.Name] = struct{}{}
+	}
+	selected := make([]toolSpec, 0, len(specs))
+	for _, spec := range specs {
+		if _, ok := allowed[spec.opName]; ok {
+			selected = append(selected, spec)
+		}
+	}
+	// Benchmark policy permits only one operation (L1) or the exact full read
+	// surface (L2). The direct-call escape tools belong only to L2.
+	return selected, len(catalog) > 1
 }

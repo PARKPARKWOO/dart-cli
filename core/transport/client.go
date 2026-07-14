@@ -131,6 +131,37 @@ type JSONResult struct {
 	Message string
 }
 
+// Backend is the narrow DART data-source contract consumed by the operation
+// registry. Client is the production HTTPS implementation. Benchmark code can
+// provide an in-memory fixture implementation without adding fixture switches
+// or environment variables to the production binary.
+type Backend interface {
+	Get(context.Context, string, url.Values, any) error
+	GetJSON(context.Context, string, url.Values) (JSONResult, error)
+	GetRaw(context.Context, string, url.Values) ([]byte, error)
+}
+
+var _ Backend = (*Client)(nil)
+
+// DecodeJSONResponse applies DART's JSON-envelope semantics to exact response
+// bytes. It is shared by the production HTTPS client and deterministic fixture
+// backends so an operation sees identical status/error behavior on both paths.
+func DecodeJSONResponse(raw []byte) (JSONResult, error) {
+	var env envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return JSONResult{}, fmt.Errorf("decode envelope: %s", redact.Apply(err.Error()))
+	}
+	result := JSONResult{Raw: json.RawMessage(raw), Status: env.Status, Message: env.Message}
+	switch env.Status {
+	case "000", "013":
+		return result, nil
+	case "800":
+		return JSONResult{}, &APIError{Status: "800", Message: "DART 시스템 점검 중: " + redact.Apply(env.Message)}
+	default:
+		return JSONResult{}, &APIError{Status: env.Status, Message: redact.Apply(env.Message)}
+	}
+}
+
 func (c *Client) fetch(ctx context.Context, path string, params url.Values) (*http.Response, error) {
 	select {
 	case c.sem <- struct{}{}:
@@ -186,19 +217,7 @@ func (c *Client) GetJSON(ctx context.Context, path string, params url.Values) (J
 			retryable: ctx.Err() == nil,
 		}
 	}
-	var env envelope
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return JSONResult{}, fmt.Errorf("decode envelope: %s", redact.Apply(err.Error()))
-	}
-	result := JSONResult{Raw: json.RawMessage(raw), Status: env.Status, Message: env.Message}
-	switch env.Status {
-	case "000", "013":
-		return result, nil
-	case "800":
-		return JSONResult{}, &APIError{Status: "800", Message: "DART 시스템 점검 중: " + redact.Apply(env.Message)}
-	default:
-		return JSONResult{}, &APIError{Status: env.Status, Message: redact.Apply(env.Message)}
-	}
+	return DecodeJSONResponse(raw)
 }
 
 // Get performs a JSON API call. Status 013 → ErrNoData (caller turns it

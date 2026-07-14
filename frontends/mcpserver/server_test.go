@@ -2,15 +2,23 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/PARKPARKWOO/dart-cli/core/redact"
 	"github.com/PARKPARKWOO/dart-cli/core/registry"
 	"github.com/PARKPARKWOO/dart-cli/core/transport"
 	"github.com/PARKPARKWOO/dart-cli/domains"
 )
+
+type testInvoker func(context.Context, string, map[string]any) (any, error)
+
+func (f testInvoker) Invoke(ctx context.Context, op string, in map[string]any) (any, error) {
+	return f(ctx, op, in)
+}
 
 func leakyKey() (string, error) { return "sk-leaky-0123456789", nil }
 
@@ -38,6 +46,27 @@ func TestRunOpValidatesParams(t *testing.T) {
 	}
 }
 
+func TestRunOpWithInvokerDelegatesAndRedactsErrors(t *testing.T) {
+	const secret = "benchmark-secret-0123456789"
+	redact.Register(secret)
+	var gotOp string
+	invoker := testInvoker(func(_ context.Context, op string, in map[string]any) (any, error) {
+		gotOp = op
+		if in["fail"] == true {
+			return nil, errors.New("remote failure " + secret)
+		}
+		return map[string]any{"ok": true}, nil
+	})
+	out, err := RunOpWithInvoker(context.Background(), invoker, "corp.profile", map[string]any{"corpCode": "00126380"})
+	if err != nil || gotOp != "corp.profile" || out.(map[string]any)["ok"] != true {
+		t.Fatalf("op=%q out=%v err=%v", gotOp, out, err)
+	}
+	_, err = RunOpWithInvoker(context.Background(), invoker, "corp.profile", map[string]any{"fail": true})
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("secret leaked: %v", err)
+	}
+}
+
 func TestToolCatalog(t *testing.T) {
 	names := toolNames()
 	want := []string{"resolve_corp", "get_company", "get_financials", "list_filings", "get_ownership", "opendart_ops", "opendart_call"}
@@ -52,6 +81,21 @@ func TestToolCatalog(t *testing.T) {
 	}
 	if len(names) != 7 {
 		t.Fatalf("want exactly 7 tools, got %d", len(names))
+	}
+}
+
+func TestRestrictedL1ToolSurfaceRegistersExactlyOneTool(t *testing.T) {
+	selected, escape := toolSurface([]registry.Operation{{Name: "corp.find"}}, true)
+	if escape || len(selected) != 1 || selected[0].name != "resolve_corp" {
+		t.Fatalf("corp.find surface=%v escape=%v", selected, escape)
+	}
+	selected, escape = toolSurface([]registry.Operation{{Name: "corp.profile"}}, true)
+	if escape || len(selected) != 1 || selected[0].name != "get_company" {
+		t.Fatalf("corp.profile surface=%v escape=%v", selected, escape)
+	}
+	selected, escape = toolSurface([]registry.Operation{{Name: "corp.find"}, {Name: "corp.profile"}}, true)
+	if !escape || len(selected) != 2 {
+		t.Fatalf("L2-like surface=%v escape=%v", selected, escape)
 	}
 }
 

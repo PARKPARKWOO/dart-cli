@@ -4,8 +4,12 @@ package registry
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"sync"
 
 	"github.com/PARKPARKWOO/dart-cli/core/corpcache"
@@ -14,9 +18,32 @@ import (
 
 // Env carries the runtime dependencies every Invoke receives.
 type Env struct {
-	Client                    *transport.Client
+	Client                    transport.Backend
 	Cache                     *corpcache.Cache
 	CorpCacheRefreshValidator corpcache.RefreshValidator
+}
+
+// Invoker is the operation-level boundary shared by CLI/MCP frontends. The
+// production implementation invokes the local registry with an Env; benchmark
+// launchers may use an authenticated host-only broker implementation.
+type Invoker interface {
+	Invoke(context.Context, string, map[string]any) (any, error)
+}
+
+type EnvInvoker struct{ Env Env }
+
+func (i EnvInvoker) Invoke(ctx context.Context, name string, in map[string]any) (any, error) {
+	op, ok := Get(name)
+	if !ok {
+		return nil, fmt.Errorf("unknown operation %q", name)
+	}
+	if err := ValidateParams(op, in); err != nil {
+		return nil, err
+	}
+	if err := CoerceParams(op, in); err != nil {
+		return nil, err
+	}
+	return op.Invoke(ctx, i.Env, in)
 }
 
 type Param struct {
@@ -90,6 +117,71 @@ func ValidateParams(op Operation, in map[string]any) error {
 		}
 	}
 	return nil
+}
+
+// CoerceParams applies the registry's declared scalar types to CLI-originated
+// values. MCP already decodes typed JSON arguments; using this before CLI
+// invocation keeps both frontends semantically equivalent.
+func CoerceParams(op Operation, in map[string]any) error {
+	for _, p := range op.Params {
+		value, ok := in[p.Name]
+		if !ok || value == nil {
+			continue
+		}
+		switch p.Type {
+		case "string":
+			if _, ok := value.(string); !ok {
+				return fmt.Errorf("operation %s: param %q must be string", op.Name, p.Name)
+			}
+		case "int":
+			converted, err := coerceInt(value)
+			if err != nil {
+				return fmt.Errorf("operation %s: param %q must be int", op.Name, p.Name)
+			}
+			in[p.Name] = converted
+		case "bool":
+			converted, err := coerceBool(value)
+			if err != nil {
+				return fmt.Errorf("operation %s: param %q must be bool", op.Name, p.Name)
+			}
+			in[p.Name] = converted
+		}
+	}
+	return nil
+}
+
+func coerceInt(value any) (int, error) {
+	switch v := value.(type) {
+	case int:
+		return v, nil
+	case string:
+		return strconv.Atoi(v)
+	case json.Number:
+		i, err := strconv.ParseInt(string(v), 10, strconv.IntSize)
+		return int(i), err
+	case float64:
+		// Comparing with float64(maxInt()) is subtly unsafe on 64-bit systems:
+		// maxInt rounds up to 2^63, which would admit an overflowing value. Use
+		// the exactly representable, exclusive upper bound instead.
+		limit := math.Ldexp(1, strconv.IntSize-1)
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v >= limit || v < -limit {
+			return 0, errors.New("not an integer")
+		}
+		return int(v), nil
+	default:
+		return 0, errors.New("not an integer")
+	}
+}
+
+func coerceBool(value any) (bool, error) {
+	switch v := value.(type) {
+	case bool:
+		return v, nil
+	case string:
+		return strconv.ParseBool(v)
+	default:
+		return false, errors.New("not a boolean")
+	}
 }
 
 // Param extraction helpers for Invoke implementations.

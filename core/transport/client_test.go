@@ -14,6 +14,20 @@ import (
 
 func key() (string, error) { return "testkey-0123456789-0123456789-0123456789", nil }
 
+func TestDecodeJSONResponseSharedBackendSemantics(t *testing.T) {
+	raw := []byte("{ \"status\" : \"000\", \"message\" : \"정상\" }\n")
+	got, err := DecodeJSONResponse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got.Raw) != string(raw) || got.Status != "000" {
+		t.Fatalf("result=%+v", got)
+	}
+	if _, err := DecodeJSONResponse([]byte(`{"status":"020","message":"quota"}`)); err == nil || !IsQuota(err) {
+		t.Fatalf("quota classification=%v", err)
+	}
+}
+
 func TestGetAttachesKeyAndDecodes(t *testing.T) {
 	var gotKey string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

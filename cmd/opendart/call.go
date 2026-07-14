@@ -86,6 +86,9 @@ func newCallCmd() *cobra.Command {
 			if err := registry.ValidateParams(op, in); err != nil {
 				return &usageError{err}
 			}
+			if err := registry.CoerceParams(op, in); err != nil {
+				return &usageError{err}
+			}
 			profile, _ := cmd.Flags().GetString("profile")
 			env, err := BuildEnv(profile)
 			if err != nil {

@@ -338,6 +338,14 @@ DART API는 HTTP 200에 에러를 담는다. `status` 필드가 진실:
 - **URL redaction**: `crtfc_key` 쿼리 파라미터는 모든 에러·로그에서 자동 마스킹
 - **argv 금지**: API 키는 stdin/환경변수/키체인으로만 전달 (프로세스 리스트 노출 방지)
 
+### MCP/CLI 벤치마크 격리
+
+토큰 벤치마크는 운영 바이너리의 `OPENDART_API_BASE`를 replay 서버로 돌리지 않는다.
+별도 host-only fixture broker, root gateway, 물리적으로 분리된 CLI/MCP frontend가
+검증된 Unix socket 경로로 같은 Operation Registry를 호출한다. 운영 `opendart`에는
+fixture를 켜는 명령이나 환경변수가 없다. fixture 형식, 빌드 및 격리 규칙은
+[benchmark/README.md](benchmark/README.md)를 참조한다.
+
 ---
 
 ## 스모크 테스트 (v1 인수 기준)
