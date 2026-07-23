@@ -3,6 +3,7 @@ package domains
 
 import (
 	"github.com/PARKPARKWOO/dart-cli/domains/corp"
+	"github.com/PARKPARKWOO/dart-cli/domains/doc"
 	"github.com/PARKPARKWOO/dart-cli/domains/filing"
 	"github.com/PARKPARKWOO/dart-cli/domains/fs"
 	"github.com/PARKPARKWOO/dart-cli/domains/holder"
@@ -11,6 +12,7 @@ import (
 
 func RegisterAll() {
 	corp.Register()
+	doc.Register()
 	fs.Register()
 	filing.Register()
 	holder.Register()

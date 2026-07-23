@@ -37,6 +37,7 @@ func fullQuery(in map[string]any) (url.Values, error) {
 }
 
 func Register() {
+	registerAudit()
 	registry.Register(registry.Operation{
 		Name: "fs.full", Summary: "단일회사 전체 재무제표 (사업/반기/분기, CFS/OFS)",
 		KeyRequired: true,

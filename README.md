@@ -45,6 +45,14 @@ opendart call corp.find -p query=삼성전자
 # 4. 재무제표 조회
 opendart call fs.full -p corpCode=00126380 -p year=2024
 
+# 4-1. 비상장 외감법인(fs.full이 빈 응답)은 감사보고서 원문 파싱으로
+#      핵심 계정(자산·부채·자본·매출·영업이익·순이익, 원 단위 정규화) 추출
+opendart call fs.audit -p corpCode=01019166 -p year=2025            # 별도(기본)
+opendart call fs.audit -p corpCode=01019166 -p year=2025 -p fsDiv=CFS  # 연결감사보고서
+
+# 4-2. 공시 원문 텍스트 (사업보고서·감사보고서 등 접수번호 기준)
+opendart call doc.fetch -p rceptNo=20260410003542
+
 # 5. 예쁘게 출력
 opendart call corp.find -p query=쿠팡 --pretty
 ```
@@ -80,9 +88,19 @@ opendart call corp.find -p query=쿠팡 --pretty
     "summary": "기업개황 (사업자·법인등록번호, 대표자, 업종, 결산월)"
   },
   {
+    "name": "doc.fetch",
+    "key_required": true,
+    "summary": "공시 원문 다운로드·텍스트 추출 (사업보고서·감사보고서 등 전 공시)"
+  },
+  {
     "name": "filing.list",
     "key_required": true,
     "summary": "공시검색 (기간·유형 필터, 페이지네이션 메타 포함)"
+  },
+  {
+    "name": "fs.audit",
+    "key_required": true,
+    "summary": "감사보고서 원문에서 핵심 재무계정 추출 (비상장 외감법인용 — fs.full 공백 보완)"
   },
   {
     "name": "fs.full",
